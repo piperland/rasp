@@ -39,16 +39,15 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
-      - name: Cross-compile library across targets
+      - name: Cross-compile hosted consumer across advertised targets
         run: |
           for target in x86_64-linux aarch64-linux x86_64-windows aarch64-macos x86_64-macos; do
-            zig build-obj src/root.zig -target "$target" -O ReleaseSafe -femit-bin="rasp-$target.o"
-            rm -f "rasp-$target.o"
+            zig build cross-consumer -Dtarget="$target" -Doptimize=ReleaseSafe
           done
-      - name: Cross-compile WebAssembly target
-        run: zig build-obj src/root.zig -target wasm32-freestanding -O ReleaseSmall -femit-bin=rasp-wasm32.o && rm -f rasp-wasm32.o
+      - name: Cross-compile freestanding WebAssembly consumer
+        run: zig build wasm-consumer
       - name: Run seeded randomized qualification campaign
-        run: zig build fuzz -Doptimize=ReleaseSafe -- --iterations 250000 --seed 0x5241535020260001
+        run: zig build fuzz -Doptimize=ReleaseSafe -- --iterations 250000 --seed 0x5241535020260002
       - name: Benchmark smoke test
         run: zig build bench -Doptimize=ReleaseFast
       - name: Verify clean external consumer integration

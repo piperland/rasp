@@ -88,4 +88,45 @@ pub fn build(b: *std.Build) void {
         });
         examples_step.dependOn(&b.addRunArtifact(ex_exe).step);
     }
+
+    // Meaningful cross-compilation consumer instantiating all public APIs for hosted targets.
+    const cross_exe = b.addExecutable(.{
+        .name = "rasp-cross-consumer",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/cross_consumer.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "rasp", .module = mod },
+            },
+        }),
+    });
+    const cross_step = b.step("cross-consumer", "Compile hosted consumer exercising all public APIs");
+    cross_step.dependOn(&b.addInstallArtifact(cross_exe, .{}).step);
+
+    // Freestanding WebAssembly consumer using FixedBufferAllocator.
+    const wasm_target = b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .freestanding,
+    });
+    const wasm_rasp = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    const wasm_exe = b.addExecutable(.{
+        .name = "rasp-wasm-consumer",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/wasm_consumer.zig"),
+            .target = wasm_target,
+            .optimize = .ReleaseSmall,
+            .imports = &.{
+                .{ .name = "rasp", .module = wasm_rasp },
+            },
+        }),
+    });
+    wasm_exe.entry = .disabled;
+    wasm_exe.rdynamic = true;
+    const wasm_step = b.step("wasm-consumer", "Compile wasm32-freestanding consumer exercising all public APIs");
+    wasm_step.dependOn(&b.addInstallArtifact(wasm_exe, .{}).step);
 }
