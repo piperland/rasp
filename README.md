@@ -6,7 +6,7 @@ Rasp validates and sanitizes individual filename components according to explici
 
 ## Installation
 
-Add Rasp to `build.zig.zon` (Zig `0.17.1+`):
+Add Rasp to `build.zig.zon` (qualified on Zig `0.17.1`):
 
 ```sh
 zig fetch --save https://github.com/piperland/rasp/archive/refs/tags/v0.1.0.tar.gz
@@ -55,9 +55,9 @@ Policies are selected explicitly regardless of the host OS where your program ex
 | `.portable` | `/` `\` | `< > : " \| ? *`, `0x00..0x1F`, `0x7F`, C1 `U+0080..U+009F` | Disallowed | Windows set | 255 UTF-8 bytes (implies <= 255 UTF-16 units) |
 | `.windows` | `/` `\` | `< > : " \| ? *`, `0x00..0x1F` | Disallowed | `CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`, `COM¹..³`, `LPT¹..³`, `CONIN$`, `CONOUT$` | 255 UTF-16 code units |
 | `.posix` | `/` | `0x00` (NUL) | Allowed | None | 255 UTF-8 bytes |
-| `.macos` | `/` | `0x00` (NUL), `:` (Finder/HFS+ separator) | Allowed | None | 255 UTF-8 bytes |
+| `.macos` | `/` | `0x00` (NUL), `:` (Finder/HFS+ API separator) | Allowed | None | 255 UTF-8 bytes |
 
-All policies reject empty strings (`""`), special directory components (`.` and `..`), and malformed UTF-8. See [docs/SEMANTICS.md](docs/SEMANTICS.md) for the exact classification of OS requirements, filesystem constraints, and conservative portability decisions.
+All policies reject empty strings (`""`), special directory components (`.` and `..`), and malformed UTF-8. See [docs/SEMANTICS.md](docs/SEMANTICS.md) for the exact classification of OS requirements, filesystem constraints, and conservative portability decisions, and [docs/QUALIFICATION.md](docs/QUALIFICATION.md) for research and test evidence.
 
 ## Validation and sanitization examples
 
@@ -77,8 +77,8 @@ Valid filenames are preserved byte-for-byte under default options. Path-like inp
 
 - `rasp.isValid(input, options) bool` — fast zero-allocation validity check.
 - `rasp.validate(input, options) ConfigError!?Diagnostic` — returns `null` if valid or a `Diagnostic` with `kind`, `offset`, `len`, `actual_len`, `max_len`, and `message()` pointing into the original `input`.
-- `rasp.sanitize(allocator, input, options) SanitizeError![]u8` — returns a caller-owned heap slice.
-- `rasp.sanitizeInto(out, input, options) SanitizeIntoError![]u8` — zero-allocation sanitization into a caller-provided buffer; produces byte-for-byte identical results to `sanitize` and returns `error.BufferTooSmall` if `out.len` is smaller than the final output.
+- `rasp.sanitize(allocator, input, options) SanitizeError![]u8` — returns a caller-owned heap slice (at most one allocation for the exact final output length).
+- `rasp.sanitizeInto(out, input, options) SanitizeIntoError![]u8` — zero-allocation sanitization into a caller-provided buffer using O(1) stack space; produces byte-for-byte identical results to `sanitize`, succeeds whenever `out.len >= final_len` across all supported budgets, and returns `error.BufferTooSmall` only when `out.len < final_len`. `out` must not overlap `input` or any slice in `options`.
 - `rasp.isReservedName(input, platform) bool` — checks whether `input` matches a reserved device name under `platform`.
 - `rasp.measureLength(input, unit) error{InvalidUtf8}!usize` — measures length in `.utf8_bytes`, `.utf16_code_units`, or `.code_points`.
 
@@ -87,21 +87,21 @@ Valid filenames are preserved byte-for-byte under default options. Path-like inp
 - `ValidateOptions`: `.platform`, `.max_len`, `.length_unit`.
 - `SanitizeOptions`: `.platform`, `.replacement` (default `"_"`), `.collapse_replacements` (default `false`), `.reserved_prefix` (default `"_"`), `.fallback` (default `"unnamed"`, or `null` to return `error.EmptyResult`), `.max_len`, `.length_unit`, `.preserve_extension` (default `true`).
 
-Invalid configurations fail fast with `ConfigError` (`InvalidMaxLength`, `InvalidReplacement`, `InvalidReservedPrefix`, `InvalidFallback`).
+Invalid configurations fail fast with `ConfigError` (`InvalidMaxLength`, `InvalidReplacement`, `InvalidReservedPrefix`, `InvalidFallback`). Custom `max_len` or `length_unit` overrides can relax default filesystem component limits and are the caller's responsibility.
 
 ## Unicode and length semantics
 
 - **Encoding contract**: Rasp requires valid UTF-8 across all policies (a library-level contract even on `.posix`). Malformed UTF-8 bytes are reported as `.invalid_utf8` by `validate` and replaced during `sanitize`.
 - **No silent normalization**: Legitimate Unicode text (CJK, Tamil, Arabic, Cyrillic, accented Latin, combining marks, emoji) is preserved without ASCII transliteration or automatic NFC/NFD normalization.
 - **Code-point-safe truncation**: Truncation never splits a UTF-8 sequence or UTF-16 surrogate pair. Truncation is code-point-safe, not grapheme-cluster-safe.
-- **Extension preservation**: When `preserve_extension` is `true`, the final extension (after the last `.` with a non-empty stem) is preserved during truncation whenever it leaves at least one unit for the stem. Dotfiles (`.env`, `.gitignore`) are treated as stem-only.
+- **Extension preservation**: When `preserve_extension` is `true`, the final extension (after the last `.` with a non-empty stem) is preserved during truncation whenever it leaves at least one unit for the stem, with no hidden extension-size ceiling. Dotfiles (`.env`, `.gitignore`) are treated as stem-only.
 - **Post-transform revalidation**: Every successful sanitized output is revalidated under the active policy and length budget; sanitization is idempotent and deterministic.
 
 ## Limitations and safety boundaries
 
 Rasp performs purely lexical validation and sanitization on single filename components. It does **not** guarantee that:
 
-- A filename is writable on a particular mounted filesystem (e.g., eCryptfs 143-byte limits, FAT32, SMB shares, or full-path `MAX_PATH` limits).
+- A filename is writable on a particular mounted filesystem (e.g., eCryptfs 143-byte limits, FAT32, SMB shares, or full-path `MAX_PATH` limits), especially if the caller overrides `max_len` or `length_unit`.
 - A filename is unique — two distinct inputs (such as `Report?.pdf` and `Report*.pdf`) can sanitize to the same output; callers must handle collision prevention independently.
 - A file operation remains inside an authorized directory or is free from symlink traversal — Rasp is not a complete path-traversal defense.
 - Two names will not collide under case folding or Unicode normalization (NFC vs NFD).
