@@ -1,0 +1,11 @@
+.zig-cache/
+zig-out/
+.agent/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+.DS_Store
