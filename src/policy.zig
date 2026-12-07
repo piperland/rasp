@@ -165,7 +165,7 @@ pub fn isReservedName(input: []const u8, platform: Platform) bool {
     return reservedStemLen(input, platform) != null;
 }
 
-fn isWindowsReservedStem(stem: []const u8) bool {
+pub fn isWindowsReservedStem(stem: []const u8) bool {
     switch (stem.len) {
         3 => {
             return std.ascii.eqlIgnoreCase(stem, "CON") or
