@@ -2,7 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const rasp = @import("rasp");
 
-test "native filesystem probe: sanitized portable names are creatable on host OS" {
+test "native filesystem probe: exact unaltered sanitized portable names are creatable on host OS" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -13,6 +13,7 @@ test "native filesystem probe: sanitized portable names are creatable on host OS
         "Report?.pdf",
         "CON.txt",
         "COM¹.txt",
+        "CONIN$.log",
         "Invoice: December.pdf",
         "report.txt...",
         "日本語.pdf",
@@ -22,37 +23,43 @@ test "native filesystem probe: sanitized portable names are creatable on host OS
         ".env",
         "...",
         "CON___",
+        "../../etc/passwd",
     };
 
+    // Create each exact unaltered sanitized filename in its own isolated subdirectory
+    // so collisions between distinct inputs never require altering the filename under test.
     for (raw_inputs, 0..) |raw, idx| {
         const clean = try rasp.sanitize(alloc, raw, .{ .platform = .portable });
         defer alloc.free(clean);
         try std.testing.expect(rasp.isValid(clean, .{ .platform = .portable }));
 
-        // Prefix with index so distinct raw inputs that sanitize to the same name do not collide.
-        const unique = try std.fmt.allocPrint(alloc, "{d}_{s}", .{ idx, clean });
-        defer alloc.free(unique);
-        try std.testing.expect(rasp.isValid(unique, .{ .platform = .portable }));
+        var sub_name_buf: [16]u8 = undefined;
+        const sub_name = try std.fmt.bufPrint(&sub_name_buf, "case_{d}", .{idx});
+        try tmp.dir.createDir(io, sub_name, .default_dir);
+        var sub_dir = try tmp.dir.openDir(io, sub_name, .{});
+        defer sub_dir.close(io);
 
-        const file = try tmp.dir.createFile(io, unique, .{});
+        // Test the exact sanitized filename without any prefix or modification.
+        const file = try sub_dir.createFile(io, clean, .{});
         file.close(io);
 
-        // Verify stat succeeds on the created file
-        const st = try tmp.dir.statFile(io, unique, .{});
+        const st = try sub_dir.statFile(io, clean, .{});
         try std.testing.expectEqual(std.Io.File.Kind.file, st.kind);
     }
 }
 
-test "native filesystem probe: host-specific valid and invalid boundary behavior" {
+test "native filesystem probe: OS-specific behavior vs library policy" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
     const io = std.testing.io;
 
-    // On Linux/POSIX, filenames with ':' or '?' or 'CON.txt' are valid on ext4/tmpfs
+    // Linux/POSIX: ext4/tmpfs allow ':', '?', trailing '.', and Windows device names.
+    // Confirms that .posix policy matches POSIX filesystem rules rather than over-applying Windows rules.
     if (builtin.os.tag == .linux) {
         const posix_names = [_][]const u8{
             "CON.txt",
+            "COM¹.txt",
             "Report?.pdf",
             "Invoice: December.pdf",
             "trailing.",
@@ -61,12 +68,43 @@ test "native filesystem probe: host-specific valid and invalid boundary behavior
             try std.testing.expect(rasp.isValid(name, .{ .platform = .posix }));
             const f = try tmp.dir.createFile(io, name, .{});
             f.close(io);
+            try tmp.dir.deleteFile(io, name);
         }
     }
 
-    // On Windows, forbidden characters like '?' and ':' must fail CreateFile
+    // macOS: APFS/BSD permits '?' and Windows device names; ':' is accepted at the BSD VFS layer
+    // (where Finder displays it as '/') but disallowed by Rasp's Finder-safe .macos policy.
+    if (builtin.os.tag == .macos) {
+        const mac_valid = [_][]const u8{
+            "CON.txt",
+            "COM¹.txt",
+            "Report?.pdf",
+            "trailing.",
+            "日本語.pdf",
+        };
+        for (mac_valid) |name| {
+            try std.testing.expect(rasp.isValid(name, .{ .platform = .macos }));
+            const f = try tmp.dir.createFile(io, name, .{});
+            f.close(io);
+            try tmp.dir.deleteFile(io, name);
+        }
+        // Verify .macos policy rejects ':' (Finder/HFS+ API rule, not a BSD VFS prohibition)
+        try std.testing.expect(!rasp.isValid("Invoice: December.pdf", .{ .platform = .macos }));
+    }
+
+    // Windows: verify documented forbidden characters fail native CreateFile (without ever
+    // touching raw DOS device names like CON or NUL directly).
     if (builtin.os.tag == .windows) {
-        try std.testing.expectError(error.BadPathName, tmp.dir.createFile(io, "bad?.txt", .{}));
-        try std.testing.expect(!rasp.isValid("bad?.txt", .{ .platform = .windows }));
+        const win_bad_chars = [_][]const u8{
+            "bad?.txt",
+            "bad*.txt",
+            "bad<.txt",
+            "bad>.txt",
+            "bad|.txt",
+        };
+        for (win_bad_chars) |bad| {
+            try std.testing.expect(!rasp.isValid(bad, .{ .platform = .windows }));
+            try std.testing.expectError(error.BadPathName, tmp.dir.createFile(io, bad, .{}));
+        }
     }
 }
