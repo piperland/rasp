@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.1
+      - name: Check formatting
+        run: zig fmt --check build.zig build.zig.zon src test bench examples
+      - name: Build and test (Debug)
+        run: zig build test
+      - name: Build and test (ReleaseSafe)
+        run: zig build test -Doptimize=ReleaseSafe
+      - name: Build and test (ReleaseFast)
+        run: zig build test -Doptimize=ReleaseFast
+      - name: Build and run documentation examples
+        run: zig build examples
+
+  cross-compile-and-qualify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.1
+      - name: Cross-compile library across targets
+        run: |
+          for target in x86_64-linux aarch64-linux x86_64-windows aarch64-macos x86_64-macos; do
+            zig build-obj src/root.zig -target "$target" -O ReleaseSafe -femit-bin="rasp-$target.o"
+            rm -f "rasp-$target.o"
+          done
+      - name: Cross-compile WebAssembly target
+        run: zig build-obj src/root.zig -target wasm32-freestanding -O ReleaseSmall -femit-bin=rasp-wasm32.o && rm -f rasp-wasm32.o
+      - name: Run seeded randomized qualification campaign
+        run: zig build fuzz -Doptimize=ReleaseSafe -- --iterations 250000 --seed 0x5241535020260001
+      - name: Benchmark smoke test
+        run: zig build bench -Doptimize=ReleaseFast
+      - name: Verify clean external consumer integration
+        run: |
+          mkdir -p /tmp/rasp-ci-consumer/src
+          cat << 'EOF' > /tmp/rasp-ci-consumer/build.zig.zon
+          .{
+              .name = .ci_consumer,
+              .version = "0.0.0",
+              .fingerprint = 0x1111111111111111,
+              .minimum_zig_version = "0.17.1",
+              .dependencies = .{
+                  .rasp = .{ .path = "__RASP_PATH__" },
+              },
+              .paths = .{ "build.zig", "build.zig.zon", "src" },
+          }
+          EOF
+          REL=$(python3 -c "import os; print(os.path.relpath('${{ github.workspace }}', '/tmp/rasp-ci-consumer'))")
+          sed -i "s|__RASP_PATH__|$REL|" /tmp/rasp-ci-consumer/build.zig.zon
+          cat << 'EOF' > /tmp/rasp-ci-consumer/build.zig
+          const std = @import("std");
+          pub fn build(b: *std.Build) void {
+              const target = b.standardTargetOptions(.{});
+              const optimize = b.standardOptimizeOption(.{});
+              const dep = b.dependency("rasp", .{ .target = target, .optimize = optimize });
+              const exe = b.addExecutable(.{
+                  .name = "consumer",
+                  .root_module = b.createModule(.{
+                      .root_source_file = b.path("src/main.zig"),
+                      .target = target,
+                      .optimize = optimize,
+                      .imports = &.{ .{ .name = "rasp", .module = dep.module("rasp") } },
+                  }),
+              });
+              b.step("run", "Run").dependOn(&b.addRunArtifact(exe).step);
+          }
+          EOF
+          cat << 'EOF' > /tmp/rasp-ci-consumer/src/main.zig
+          const std = @import("std");
+          const rasp = @import("rasp");
+          pub fn main(init: std.process.Init) !void {
+              const a = try rasp.sanitize(init.gpa, "Report?.pdf", .{ .platform = .portable });
+              defer init.gpa.free(a);
+              if (!std.mem.eql(u8, a, "Report_.pdf")) return error.Mismatch;
+              var buf: [64]u8 = undefined;
+              const b = try rasp.sanitizeInto(&buf, "COM¹.txt", .{ .platform = .windows });
+              if (!std.mem.eql(u8, b, "_COM¹.txt")) return error.Mismatch;
+              const diag = (try rasp.validate("CON.txt", .{ .platform = .portable })) orelse return error.MissingDiag;
+              if (diag.kind != .reserved_name) return error.WrongDiag;
+          }
+          EOF
+          cd /tmp/rasp-ci-consumer
+          FP=$(zig build 2>&1 | grep -oE 'use this value: 0x[0-9a-f]+' | awk '{print $NF}' || true)
+          if [ -n "$FP" ]; then sed -i "s/0x1111111111111111/$FP/" build.zig.zon; fi
+          zig build run
