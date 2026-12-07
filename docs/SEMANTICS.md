@@ -41,6 +41,7 @@ Under default budgets, enforcing `255` UTF-8 bytes on `.portable` simultaneously
 
 - **`sanitize(allocator, input, options)`**: Allocates a single exact-sized slice owned by the caller.
 - **`sanitizeInto(out, input, options)`**: Performs zero heap allocations and uses O(1) stack space via a two-pass Plan -> Emit algorithm. It succeeds whenever `out.len >= final_len` — even when `max_len` is arbitrarily large or intermediate text is longer than the final output — and returns `error.BufferTooSmall` only when `out.len < final_len`.
+- **Representable output limit**: All size accumulation in planning uses checked/overflow-safe arithmetic. If a custom budget and expansion would produce an output exceeding `std.math.maxInt(usize)` bytes (most relevant on 32-bit targets such as `wasm32`), both `sanitize` and `sanitizeInto` fail fast with `error.OutputTooLarge` without attempting allocation.
 - **Aliasing contract**: For `sanitizeInto`, the output buffer `out` **must not overlap** `input` or any slice in `options` (`replacement`, `reserved_prefix`, `fallback`). Passing overlapping slices is unsupported.
 
 ## 4. Validation Precedence

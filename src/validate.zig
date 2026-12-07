@@ -112,7 +112,7 @@ pub fn validate(input: []const u8, options: ValidateOptions) ConfigError!?Diagno
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch {
             return .{ .kind = .invalid_utf8, .offset = i, .len = 1 };
         };
-        if (i + seq_len > input.len) {
+        if (seq_len > input.len - i) {
             return .{ .kind = .invalid_utf8, .offset = i, .len = input.len - i };
         }
         const cp = std.unicode.utf8Decode(input[i .. i + seq_len]) catch {

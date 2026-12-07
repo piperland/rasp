@@ -289,3 +289,37 @@ fn allocFailureCase(alloc: std.mem.Allocator) !void {
 test "allocation failure resilience (OOM injection)" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, allocFailureCase, .{});
 }
+
+test "regression: maxInt(usize) budget arithmetic safety" {
+    const alloc = std.testing.allocator;
+    const opts: rasp.SanitizeOptions = .{
+        .platform = .portable,
+        .replacement = "____",
+        .max_len = std.math.maxInt(usize),
+        .length_unit = .utf8_bytes,
+    };
+    const res = try rasp.sanitize(alloc, "a?b?c.txt", opts);
+    defer alloc.free(res);
+    try std.testing.expectEqualStrings("a____b____c.txt", res);
+
+    var buf: [32]u8 = undefined;
+    const into = try rasp.sanitizeInto(&buf, "a?b?c.txt", opts);
+    try std.testing.expectEqualStrings(res, into);
+
+    // Many spaces before dot in reserved-name scanner must never overflow pending_spaces
+    var spaces: [256]u8 = @splat(' ');
+    spaces[0] = 'C';
+    spaces[1] = 'O';
+    spaces[2] = 'N';
+    spaces[252] = '.';
+    spaces[253] = 't';
+    spaces[254] = 'x';
+    spaces[255] = 't';
+    const res_sp = try rasp.sanitize(alloc, &spaces, .{
+        .platform = .portable,
+        .max_len = std.math.maxInt(usize),
+    });
+    defer alloc.free(res_sp);
+    try std.testing.expect(std.mem.startsWith(u8, res_sp, "_CON"));
+    try std.testing.expect(rasp.isValid(res_sp, .{ .platform = .portable, .max_len = std.math.maxInt(usize) }));
+}

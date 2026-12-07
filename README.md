@@ -87,7 +87,7 @@ Valid filenames are preserved byte-for-byte under default options. Path-like inp
 - `ValidateOptions`: `.platform`, `.max_len`, `.length_unit`.
 - `SanitizeOptions`: `.platform`, `.replacement` (default `"_"`), `.collapse_replacements` (default `false`), `.reserved_prefix` (default `"_"`), `.fallback` (default `"unnamed"`, or `null` to return `error.EmptyResult`), `.max_len`, `.length_unit`, `.preserve_extension` (default `true`).
 
-Invalid configurations fail fast with `ConfigError` (`InvalidMaxLength`, `InvalidReplacement`, `InvalidReservedPrefix`, `InvalidFallback`). Custom `max_len` or `length_unit` overrides can relax default filesystem component limits and are the caller's responsibility.
+Invalid configurations fail fast with `ConfigError` (`InvalidMaxLength`, `InvalidReplacement`, `InvalidReservedPrefix`, `InvalidFallback`). Custom `max_len` or `length_unit` overrides can relax default filesystem component limits and are the caller's responsibility. If an expanded sanitized filename would exceed `std.math.maxInt(usize)` bytes (for example, on 32-bit targets with large replacements and custom budgets), both `sanitize` and `sanitizeInto` return `error.OutputTooLarge` without allocating.
 
 ## Unicode and length semantics
 

@@ -123,7 +123,7 @@ pub fn measureLength(input: []const u8, unit: LengthUnit) error{InvalidUtf8}!usi
             continue;
         }
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch return error.InvalidUtf8;
-        if (i + seq_len > input.len) return error.InvalidUtf8;
+        if (seq_len > input.len - i) return error.InvalidUtf8;
         const cp = std.unicode.utf8Decode(input[i .. i + seq_len]) catch return error.InvalidUtf8;
         total += codepointUnitLen(cp, seq_len, unit);
         i += seq_len;

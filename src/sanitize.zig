@@ -14,6 +14,8 @@ pub const SanitizeError = ConfigError || error{
     /// (for example, `max_len` is smaller than any multi-unit fallback/prefix character,
     /// or truncating the fallback/prefix under `max_len` produces an invalid name).
     BudgetTooSmall,
+    /// The sanitized output byte length exceeds `std.math.maxInt(usize)` and cannot be represented.
+    OutputTooLarge,
     /// Allocator failed to allocate memory.
     OutOfMemory,
 };
@@ -24,6 +26,8 @@ pub const SanitizeIntoError = ConfigError || error{
     EmptyResult,
     /// The configured `max_len` budget cannot fit any valid sanitized filename.
     BudgetTooSmall,
+    /// The sanitized output byte length exceeds `std.math.maxInt(usize)` and cannot be represented.
+    OutputTooLarge,
     /// Caller-provided output buffer is smaller than the final sanitized filename.
     BufferTooSmall,
 };
@@ -136,7 +140,7 @@ fn validatePiece(s: []const u8, platform: Platform, unit: LengthUnit) error{Inva
             continue;
         }
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch return error.Invalid;
-        if (i + seq_len > s.len) return error.Invalid;
+        if (seq_len > s.len - i) return error.Invalid;
         const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch return error.Invalid;
         if (policy.isInvalidCodepoint(cp, platform)) return error.Invalid;
         units += policy.codepointUnitLen(cp, seq_len, unit);
@@ -168,6 +172,7 @@ fn trailingSpaceDotCount(s: []const u8) usize {
 const PlanError = error{
     EmptyResult,
     BudgetTooSmall,
+    OutputTooLarge,
 };
 
 const SegmentPlan = struct {
@@ -284,7 +289,7 @@ fn planSanitize(input: []const u8, cfg: ResolvedConfig) PlanError!SanitizePlan {
     if (cfg.preserve_extension and trimmed_input.len > 0) {
         if (findCandidateDot(trimmed_input)) |dot_idx| {
             const raw_ext = trimmed_input[dot_idx..];
-            const ext_m = measureSegment(raw_ext, cfg, cfg.max_len);
+            const ext_m = try measureSegment(raw_ext, cfg, cfg.max_len);
             if (!ext_m.truncated and ext_m.bytes > 1 and ext_m.units < cfg.max_len) {
                 const trim_sd = if (cfg.platform.forbidsTrailingSpaceOrDot()) ext_m.trailing_sd_bytes else 0;
                 const ext_bytes = ext_m.bytes - trim_sd;
@@ -307,7 +312,7 @@ fn planSanitize(input: []const u8, cfg: ResolvedConfig) PlanError!SanitizePlan {
 
     // Step 3: Measure stem into remaining budget.
     const stem_budget = cfg.max_len - ext.emit_units;
-    const stem_m = measureSegment(stem_src, cfg, stem_budget);
+    const stem_m = try measureSegment(stem_src, cfg, stem_budget);
     const stem_trim = if (ext.emit_bytes == 0 and cfg.platform.forbidsTrailingSpaceOrDot())
         stem_m.trailing_sd_bytes
     else
@@ -370,7 +375,7 @@ fn planSanitize(input: []const u8, cfg: ResolvedConfig) PlanError!SanitizePlan {
 
             const remaining = cfg.max_len - total_prefix_units;
             if (ext.emit_bytes > 0 and ext.emit_units < remaining) {
-                const new_stem_m = measureSegment(stem.src, cfg, remaining - ext.emit_units);
+                const new_stem_m = try measureSegment(stem.src, cfg, remaining - ext.emit_units);
                 stem = .{
                     .src = stem.src,
                     .emit_bytes = new_stem_m.bytes,
@@ -378,7 +383,7 @@ fn planSanitize(input: []const u8, cfg: ResolvedConfig) PlanError!SanitizePlan {
                 };
             } else {
                 ext = .{};
-                const full_m = measureSegment(trimmed_input, cfg, remaining);
+                const full_m = try measureSegment(trimmed_input, cfg, remaining);
                 const full_trim = if (cfg.platform.forbidsTrailingSpaceOrDot()) full_m.trailing_sd_bytes else 0;
                 stem = .{
                     .src = trimmed_input,
@@ -411,13 +416,13 @@ fn planSanitize(input: []const u8, cfg: ResolvedConfig) PlanError!SanitizePlan {
         }
 
         const prefix_bytes = std.math.mul(usize, prefix_repeats, cfg.reserved_prefix.len) catch {
-            return error.BudgetTooSmall;
+            return error.OutputTooLarge;
         };
         const body_bytes = std.math.add(usize, stem.emit_bytes, ext.emit_bytes) catch {
-            return error.BudgetTooSmall;
+            return error.OutputTooLarge;
         };
         const final_bytes = std.math.add(usize, prefix_bytes, body_bytes) catch {
-            return error.BudgetTooSmall;
+            return error.OutputTooLarge;
         };
         return .{
             .kind = .composed,
@@ -494,7 +499,7 @@ const SegmentMetrics = struct {
 };
 
 /// Measures a sanitized segment in O(1) memory without allocating or writing to an output buffer.
-fn measureSegment(src: []const u8, cfg: ResolvedConfig, max_units: usize) SegmentMetrics {
+fn measureSegment(src: []const u8, cfg: ResolvedConfig, max_units: usize) error{OutputTooLarge}!SegmentMetrics {
     var i: usize = 0;
     var m: SegmentMetrics = .{};
     var prev_invalid = false;
@@ -507,32 +512,42 @@ fn measureSegment(src: []const u8, cfg: ResolvedConfig, max_units: usize) Segmen
             if (cfg.collapse_replacements and prev_invalid) continue;
             prev_invalid = true;
             if (cfg.replacement.len == 0) continue;
-            if (m.units + cfg.replacement_units > max_units) {
+            if (cfg.replacement_units > max_units - m.units) {
                 m.truncated = true;
                 return m;
             }
+            const next_bytes = std.math.add(usize, m.bytes, cfg.replacement.len) catch {
+                return error.OutputTooLarge;
+            };
             recordFirstBytes(&m, cfg.replacement);
             if (cfg.replacement_only_space_or_dot) {
-                m.trailing_sd_bytes += cfg.replacement.len;
+                m.trailing_sd_bytes = std.math.add(usize, m.trailing_sd_bytes, cfg.replacement.len) catch {
+                    return error.OutputTooLarge;
+                };
             } else {
                 m.trailing_sd_bytes = trailingSpaceDotCount(cfg.replacement);
             }
-            m.bytes += cfg.replacement.len;
+            m.bytes = next_bytes;
             m.units += cfg.replacement_units;
         } else {
             prev_invalid = false;
             const u = policy.codepointUnitLen(dec.cp, dec.slice.len, cfg.unit);
-            if (m.units + u > max_units) {
+            if (u > max_units - m.units) {
                 m.truncated = true;
                 return m;
             }
+            const next_bytes = std.math.add(usize, m.bytes, dec.slice.len) catch {
+                return error.OutputTooLarge;
+            };
             recordFirstBytes(&m, dec.slice);
             if (dec.cp == ' ' or dec.cp == '.') {
-                m.trailing_sd_bytes += 1;
+                m.trailing_sd_bytes = std.math.add(usize, m.trailing_sd_bytes, 1) catch {
+                    return error.OutputTooLarge;
+                };
             } else {
                 m.trailing_sd_bytes = 0;
             }
-            m.bytes += dec.slice.len;
+            m.bytes = next_bytes;
             m.units += u;
         }
     }
@@ -594,11 +609,13 @@ const ReservedScanner = struct {
                 return;
             }
             if (b == ' ') {
-                self.pending_spaces += 1;
+                if (self.pending_spaces <= self.stem_buf.len) {
+                    self.pending_spaces += 1;
+                }
                 continue;
             }
             if (self.pending_spaces > 0) {
-                if (self.stem_len + self.pending_spaces + 1 > self.stem_buf.len) {
+                if (self.pending_spaces >= self.stem_buf.len - self.stem_len) {
                     self.too_long = true;
                     return;
                 }
@@ -731,7 +748,7 @@ fn decodeNext(src: []const u8, i: usize) Decoded {
     const seq_len = std.unicode.utf8ByteSequenceLength(b) catch {
         return .{ .valid = false, .cp = 0, .slice = src[i .. i + 1], .next_i = i + 1 };
     };
-    if (i + seq_len > src.len) {
+    if (seq_len > src.len - i) {
         return .{ .valid = false, .cp = 0, .slice = src[i .. i + 1], .next_i = i + 1 };
     }
     const cp = std.unicode.utf8Decode(src[i .. i + seq_len]) catch {
@@ -747,16 +764,16 @@ fn prefixByteLenForUnits(s: []const u8, max_units: usize, unit: LengthUnit) usiz
     while (i < s.len) {
         const b = s[i];
         if (b < 0x80) {
-            if (units + 1 > max_units) break;
+            if (units >= max_units) break;
             units += 1;
             i += 1;
             continue;
         }
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch break;
-        if (i + seq_len > s.len) break;
+        if (seq_len > s.len - i) break;
         const cp = std.unicode.utf8Decode(s[i .. i + seq_len]) catch break;
         const u = policy.codepointUnitLen(cp, seq_len, unit);
-        if (units + u > max_units) break;
+        if (u > max_units - units) break;
         units += u;
         i += seq_len;
     }
